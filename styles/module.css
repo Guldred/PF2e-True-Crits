@@ -1,0 +1,7 @@
+:root {
+  --pf2e-true-crits-accent: #a83a2a;
+}
+
+.pf2e-true-crits-note {
+  color: var(--pf2e-true-crits-accent);
+}

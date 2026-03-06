@@ -1,0 +1,42 @@
+{
+  "id": "pf2e-true-crits",
+  "title": "PF2e True Crits",
+  "description": "Enables a PF2e critical damage variant where a critical hit deals max normal damage plus one additional damage roll.",
+  "version": "0.1.0",
+  "authors": [
+    {
+      "name": "Christian Malak"
+    }
+  ],
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13"
+  },
+  "relationships": {
+    "systems": [
+      {
+        "id": "pf2e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "7.0.0"
+        }
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/module.js"
+  ],
+  "styles": [
+    "styles/module.css"
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "lang/en.json"
+    }
+  ],
+  "manifest": "",
+  "download": "",
+  "url": ""
+}

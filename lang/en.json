@@ -1,0 +1,17 @@
+{
+  "PF2E_TRUE_CRITS": {
+    "settings": {
+      "enabled": {
+        "name": "Enable True Crits",
+        "hint": "If enabled, the module will replace default PF2e critical damage handling with max damage plus one extra roll."
+      },
+      "debug": {
+        "name": "Enable Debug Logging",
+        "hint": "Logs additional information to the browser console while developing the module."
+      }
+    },
+    "ui": {
+      "notification": "PF2e True Crits is active."
+    }
+  }
+}
