@@ -14,7 +14,7 @@ const moduleManifest = {
   version: packageJson.version,
   authors: [
     {
-      name: "OpenAI Codex"
+      name: "Christian Malak"
     }
   ],
   compatibility: {
