@@ -19,9 +19,6 @@ const moduleManifest = {
   authors: [
     {
       name: "Christian Malak"
-    },
-    {
-      name: "OpenAI Codex"
     }
   ],
   compatibility: {

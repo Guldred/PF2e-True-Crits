@@ -57,14 +57,14 @@ This is especially useful if your group dislikes low-feeling crits caused by poo
 Create and push a tag that matches the package version:
 
 ```bash
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 GitHub Actions will build the release and publish:
 
 - `module.json`
-- `pf2e-true-crits-v0.1.2.zip`
+- `pf2e-true-crits-v0.1.3.zip`
 
 ## Development
 
