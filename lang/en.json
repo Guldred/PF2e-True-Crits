@@ -14,7 +14,8 @@
       "notification": "PF2e True Crits is active.",
       "buttonLabel": "True Crit",
       "applied": "True Crit: max damage {max} + rolled damage {rolled}",
-      "error": "PF2e True Crits could not build the critical damage roll. Falling back to the default critical roll."
+      "error": "PF2e True Crits could not build the critical damage roll. Falling back to the default critical roll.",
+      "patchFailed": "PF2e True Crits could not patch the PF2E damage roll pipeline."
     }
   }
 }

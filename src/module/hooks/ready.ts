@@ -1,5 +1,5 @@
-import { MODULE_TITLE } from "../constants";
-import { logDebug } from "../logger";
+import { MODULE_TITLE } from "../constants.js";
+import { logDebug } from "../logger.js";
 
 export function registerReadyHook(): void {
   Hooks.once("ready", () => {

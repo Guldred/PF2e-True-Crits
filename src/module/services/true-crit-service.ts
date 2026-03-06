@@ -1,5 +1,5 @@
-import { MODULE_ID } from "../constants";
-import { logDebug } from "../logger";
+import { MODULE_ID } from "../constants.js";
+import { logDebug } from "../logger.js";
 
 const WRAPPED_KEY = "__pf2eTrueCritsWrapped";
 const CRITICAL_INCLUSION = {
@@ -31,7 +31,13 @@ export class TrueCritService {
 
   private patchDamageRollEvaluation(): void {
     const damageRollClass = CONFIG.Dice.rolls.find((rollClass: any) => rollClass?.name === "DamageRoll");
-    if (!damageRollClass || damageRollClass.prototype[WRAPPED_KEY]) {
+    if (!damageRollClass) {
+      console.warn(`[${MODULE_ID}] Could not find PF2E DamageRoll class to patch.`);
+      ui.notifications?.warn(game.i18n.localize("PF2E_TRUE_CRITS.ui.patchFailed"));
+      return;
+    }
+
+    if (damageRollClass.prototype[WRAPPED_KEY]) {
       return;
     }
 
@@ -43,6 +49,7 @@ export class TrueCritService {
     };
 
     damageRollClass.prototype[WRAPPED_KEY] = true;
+    console.info(`[${MODULE_ID}] Patched PF2E DamageRoll.evaluate`, damageRollClass);
     logDebug("Patched DamageRoll.evaluate for global true crit handling.");
   }
 
@@ -51,6 +58,13 @@ export class TrueCritService {
     evaluationOptions: Record<string, unknown>,
     originalEvaluate: (options: Record<string, unknown>) => Promise<unknown>
   ): Promise<unknown> {
+    if (Number(roll?.options?.degreeOfSuccess) === 3) {
+      console.info(`[${MODULE_ID}] Critical damage roll detected`, {
+        formula: roll?.formula,
+        options: roll?.options
+      });
+    }
+
     if (!this.shouldOverrideRoll(roll)) {
       return originalEvaluate(evaluationOptions);
     }
@@ -66,6 +80,11 @@ export class TrueCritService {
         rewrittenFormula: rewrittenRoll.formula,
         options: roll.options
       });
+      console.info(`[${MODULE_ID}] Rewrote critical damage roll`, {
+        originalFormula: roll.formula,
+        rewrittenFormula: rewrittenRoll.formula,
+        options: roll.options
+      });
 
       return rewrittenRoll;
     } catch (error) {
@@ -76,17 +95,18 @@ export class TrueCritService {
   }
 
   private shouldOverrideRoll(roll: any): boolean {
+    const damage = this.getDamageData(roll);
     return (
       this.isEnabled() &&
       !roll?.options?.[MODULE_ID]?.bypass &&
       Number(roll?.options?.degreeOfSuccess) === 3 &&
-      Array.isArray(roll?.options?.damage?.base)
+      Array.isArray(damage?.base)
     );
   }
 
   private async createTrueCritRoll(roll: any, evaluationOptions: Record<string, unknown>): Promise<any | null> {
     const rollConstructor = roll.constructor;
-    const damage = roll.options.damage;
+    const damage = this.getDamageData(roll);
     const bypassOptions = this.createBypassOptions(roll.options);
 
     const doubledComponentsFormula = this.buildDamageFormula(damage, [CRITICAL_INCLUSION.DOUBLE_ON_CRIT]);
@@ -141,14 +161,40 @@ export class TrueCritService {
     };
   }
 
+  private getDamageData(roll: any): any {
+    return roll?.options?.damage?.damage ?? roll?.options?.damage ?? null;
+  }
+
   private async createMaximizedRoll(roll: any, evaluationOptions: Record<string, unknown>): Promise<any> {
-    const clonedRoll = this.cloneRoll(roll);
-    await clonedRoll.evaluate({
+    const instances = (roll.instances ?? []).map((instance: any) => this.createMaximizedInstance(instance));
+    if (instances.length === 0) {
+      const clonedRoll = this.cloneRoll(roll);
+      await clonedRoll.evaluate({
+        ...evaluationOptions,
+        allowInteractive: false,
+        maximize: true
+      });
+      return clonedRoll;
+    }
+
+    const poolConstructor = roll.pool?.constructor;
+    if (typeof poolConstructor?.fromRolls !== "function") {
+      const clonedRoll = this.cloneRoll(roll);
+      await clonedRoll.evaluate({
+        ...evaluationOptions,
+        allowInteractive: false,
+        maximize: true
+      });
+      return clonedRoll;
+    }
+
+    const maximizedRoll = roll.constructor.fromTerms([poolConstructor.fromRolls(instances)]);
+    maximizedRoll.options = this.createBypassOptions(roll.options ?? {});
+    await this.evaluateIfNeeded(maximizedRoll, {
       ...evaluationOptions,
-      allowInteractive: false,
-      maximize: true
+      allowInteractive: false
     });
-    return clonedRoll;
+    return maximizedRoll;
   }
 
   private async combineRolls(
@@ -157,18 +203,34 @@ export class TrueCritService {
     originalOptions: Record<string, unknown>,
     evaluationOptions: Record<string, unknown>
   ): Promise<any> {
-    const combinedTerms = parts.flatMap((part, index) => [
-      ...(index === 0 ? [] : [new foundry.dice.terms.OperatorTerm({ operator: "+" })]),
-      ...part.terms.map((term: any) => this.cloneTerm(term))
-    ]);
+    const instances = parts.flatMap((part) =>
+      (part.instances ?? []).map((instance: any) => this.cloneDamageInstance(instance))
+    );
+    if (instances.length === 0) {
+      throw new Error("No damage instances were available to combine.");
+    }
 
-    const combinedRoll = rollConstructor.fromTerms(combinedTerms);
+    const poolConstructor = parts[0]?.pool?.constructor;
+    if (typeof poolConstructor?.fromRolls !== "function") {
+      throw new Error("PF2E InstancePool constructor was not available.");
+    }
+
+    const combinedRoll = rollConstructor.fromTerms([poolConstructor.fromRolls(instances)]);
     combinedRoll.options = this.createBypassOptions(originalOptions);
-    await combinedRoll.evaluate({
+    await this.evaluateIfNeeded(combinedRoll, {
       ...evaluationOptions,
       allowInteractive: false
     });
     return combinedRoll;
+  }
+
+  private cloneDamageInstance(instance: any): any {
+    const data = typeof instance.toJSON === "function" ? instance.toJSON() : null;
+    if (data && typeof instance.constructor?.fromData === "function") {
+      return instance.constructor.fromData(data);
+    }
+
+    return this.cloneRoll(instance);
   }
 
   private cloneRoll(roll: any): any {
@@ -176,12 +238,17 @@ export class TrueCritService {
       return roll.clone();
     }
 
-    const serialized = this.serializeRoll(roll);
-    if (typeof roll.constructor?.fromJSON === "function") {
-      return roll.constructor.fromJSON(serialized);
+    const serialized = typeof roll.toJSON === "function" ? roll.toJSON() : null;
+    if (serialized && typeof roll.constructor?.fromData === "function") {
+      return roll.constructor.fromData(serialized);
     }
 
-    return Roll.fromJSON(serialized);
+    const json = this.serializeRoll(roll);
+    if (typeof roll.constructor?.fromJSON === "function") {
+      return roll.constructor.fromJSON(json);
+    }
+
+    return Roll.fromJSON(json);
   }
 
   private cloneTerm(term: any): any {
@@ -190,11 +257,41 @@ export class TrueCritService {
     }
 
     const serialized = typeof term.toJSON === "function" ? term.toJSON() : null;
+    if (serialized && typeof term.constructor?.fromData === "function") {
+      return term.constructor.fromData(serialized);
+    }
+
     if (serialized && typeof term.constructor?.fromJSON === "function") {
-      return term.constructor.fromJSON(serialized);
+      return term.constructor.fromJSON(JSON.stringify(serialized));
     }
 
     return term;
+  }
+
+  private createMaximizedInstance(instance: any): any {
+    const data = typeof instance.toJSON === "function" ? instance.toJSON() : null;
+    if (!data || typeof instance.constructor?.fromData !== "function") {
+      return this.cloneRoll(instance);
+    }
+
+    const maximumValue = Number(instance.maximumValue ?? instance.total ?? 0);
+    const numericTerm = {
+      class: "NumericTerm",
+      number: maximumValue
+    };
+
+    return instance.constructor.fromData({
+      ...data,
+      terms: [numericTerm]
+    });
+  }
+
+  private async evaluateIfNeeded(roll: any, options: Record<string, unknown>): Promise<any> {
+    if (roll?._evaluated) {
+      return roll;
+    }
+
+    return roll.evaluate(options);
   }
 
   private serializeRoll(roll: any): string {

@@ -1,46 +1,73 @@
 # PF2e True Crits
 
-A Foundry VTT module scaffold for Pathfinder 2e that implements a Perkins-style critical damage variant.
+A Foundry VTT module for Pathfinder 2e that replaces the default critical damage rule with a Perkins-style true crit.
 
-## Goal
+## What It Does
 
-Instead of doubling all damage on a critical hit, the module will calculate:
+Instead of using PF2e's normal critical damage handling, the module calculates:
 
 `critical damage = max(normal damage) + one additional normal damage roll`
 
-That guarantees the critical result is always higher than the highest possible non-critical hit.
+Example with a rapier dealing `1d6 + 4` damage and `deadly d8`:
 
-## Stack
+- Normal hit: `1d6 + 4`
+- Default crit: `2 * (1d6 + 4) + 1d8`
+- True crit: `10 + (1d6 + 4) + 1d8`
 
-- TypeScript
-- Native ESM output
-- Simple Node-based build scripts
+This guarantees that a critical hit is always better than the highest possible normal hit.
 
-## Scripts
+## Features
 
-- `npm install`
-- `npm run build`
-- `npm run typecheck`
-- `npm run watch`
+- Global PF2e critical damage override
+- Works through the shared PF2e damage roll pipeline
+- Applies to critical damage generation instead of only one button or sheet path
+- World setting to enable or disable the rule
+- Debug setting for development and troubleshooting
 
-## Output
+## Requirements
 
-Build artifacts are written to `dist/`.
-The generated manifest is `dist/module.json`.
+- Foundry VTT `13`
+- Pathfinder Second Edition system `7.0.0` or newer
 
-## Release Install
+## Installation
 
-After you push a tag like `v0.1.0`, GitHub Actions will build the module and publish:
-
-- `module.json`
-- `pf2e-true-crits-v0.1.0.zip`
-
-Foundry install manifest URL:
+Install with this manifest URL in Foundry:
 
 `https://github.com/Guldred/PF2e-True-Crits/releases/latest/download/module.json`
 
-## Local Development
+## Configuration
+
+After enabling the module in your world:
+
+1. Open `Game Settings`
+2. Open `Configure Settings`
+3. Find the `PF2e True Crits` module settings
+4. Enable the module setting if needed
+
+The module is intended to function as a global rules override once enabled.
+
+## For GMs
+
+Use this module if you want critical hits to feel stronger and more consistent without changing normal damage rolls.
+
+This is especially useful if your group dislikes low-feeling crits caused by poor doubled-damage rolls.
+
+## Release Process
+
+Create and push a tag that matches the package version:
+
+```bash
+git tag v0.1.2
+git push origin v0.1.2
+```
+
+GitHub Actions will build the release and publish:
+
+- `module.json`
+- `pf2e-true-crits-v0.1.2.zip`
+
+## Development
 
 1. Install dependencies with `npm install`.
-2. Link `dist/` into your Foundry data `Data/modules/pf2e-true-crits` directory.
-3. Implement the PF2e damage interception in `src/module/services/true-crit-service.ts`.
+2. Run `npm run build`.
+3. Use the contents of `dist/` as the Foundry module payload.

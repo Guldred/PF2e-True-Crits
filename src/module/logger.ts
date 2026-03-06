@@ -1,4 +1,4 @@
-import { MODULE_ID } from "./constants";
+import { MODULE_ID } from "./constants.js";
 
 export function isDebugEnabled(): boolean {
   return Boolean(game.settings.get(MODULE_ID, "debug"));

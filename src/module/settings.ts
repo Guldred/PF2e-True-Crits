@@ -1,4 +1,4 @@
-import { MODULE_ID, SETTINGS } from "./constants";
+import { MODULE_ID, SETTINGS } from "./constants.js";
 
 export function registerSettings(): void {
   game.settings.register(MODULE_ID, SETTINGS.enabled, {
