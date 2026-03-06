@@ -1,6 +1,6 @@
 {
   "name": "pf2e-true-crits",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Foundry VTT module for Pathfinder 2e that replaces doubled critical damage with the Perkins-style true crit calculation.",
   "type": "module",
   "private": true,

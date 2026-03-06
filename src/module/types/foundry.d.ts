@@ -37,6 +37,12 @@ declare const foundry: {
   };
 };
 
+declare const CONFIG: {
+  Dice: {
+    rolls: Array<any>;
+  };
+};
+
 declare const ui: {
   notifications?: {
     info(message: string, options?: {

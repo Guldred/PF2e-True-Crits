@@ -2,13 +2,26 @@ import { MODULE_ID } from "../constants";
 import { logDebug } from "../logger";
 
 const WRAPPED_KEY = "__pf2eTrueCritsWrapped";
-const ORIGINAL_CRITICAL_KEY = "__pf2eTrueCritsOriginalCritical";
+const CRITICAL_INCLUSION = {
+  DOUBLE_ON_CRIT: null,
+  CRITICAL_ONLY: true,
+  DONT_DOUBLE_ON_CRIT: false
+} as const;
+
+type CriticalInclusion = boolean | null;
+type PartialTerm = {
+  label: string | null;
+  dice: { number: number; faces: number } | null;
+  modifier: number;
+  damageType: string;
+  category?: string | null;
+  critical: CriticalInclusion;
+  materials?: string[];
+};
 
 export class TrueCritService {
-  private readonly pendingMessages = new Set<string>();
-
   initialize(): void {
-    Hooks.on("renderChatMessage", this.onRenderChatMessage.bind(this));
+    this.patchDamageRollEvaluation();
     logDebug("TrueCritService initialized.");
   }
 
@@ -16,109 +29,145 @@ export class TrueCritService {
     return Boolean(game.settings.get(MODULE_ID, "enabled"));
   }
 
-  private onRenderChatMessage(message: any, html: unknown): void {
-    if (!this.isEnabled() || !message?._attack || message._attack.type !== "strike") {
+  private patchDamageRollEvaluation(): void {
+    const damageRollClass = CONFIG.Dice.rolls.find((rollClass: any) => rollClass?.name === "DamageRoll");
+    if (!damageRollClass || damageRollClass.prototype[WRAPPED_KEY]) {
       return;
     }
 
-    const attack = message._attack;
-    if (attack[WRAPPED_KEY] || typeof attack.critical !== "function") {
-      return;
-    }
+    const originalEvaluate = damageRollClass.prototype.evaluate;
+    const service = this;
 
-    attack[ORIGINAL_CRITICAL_KEY] = attack.critical.bind(attack);
-    attack.critical = (rollArgs: Record<string, unknown> = {}) => this.rollTrueCrit(message, attack, rollArgs);
-    attack[WRAPPED_KEY] = true;
+    damageRollClass.prototype.evaluate = async function (options: Record<string, unknown> = {}): Promise<unknown> {
+      return service.evaluateTrueCrit(this, options, originalEvaluate.bind(this));
+    };
 
-    const root = this.resolveHtmlElement(html);
-    const criticalButton = root?.querySelector<HTMLButtonElement>(
-      'button[data-action="strike-damage"][data-outcome="critical-success"]'
-    );
-    if (criticalButton) {
-      criticalButton.textContent = game.i18n.localize("PF2E_TRUE_CRITS.ui.buttonLabel");
-      criticalButton.classList.add("pf2e-true-crits-note");
-    }
-
-    logDebug("Wrapped strike critical handler.", { messageId: message.id });
+    damageRollClass.prototype[WRAPPED_KEY] = true;
+    logDebug("Patched DamageRoll.evaluate for global true crit handling.");
   }
 
-  private async rollTrueCrit(message: any, attack: any, rollArgs: Record<string, unknown>): Promise<unknown> {
-    if (!this.isEnabled()) {
-      return attack[ORIGINAL_CRITICAL_KEY]?.(rollArgs);
+  private async evaluateTrueCrit(
+    roll: any,
+    evaluationOptions: Record<string, unknown>,
+    originalEvaluate: (options: Record<string, unknown>) => Promise<unknown>
+  ): Promise<unknown> {
+    if (!this.shouldOverrideRoll(roll)) {
+      return originalEvaluate(evaluationOptions);
     }
 
-    if (this.pendingMessages.has(message.id)) {
+    try {
+      const rewrittenRoll = await this.createTrueCritRoll(roll, evaluationOptions);
+      if (!rewrittenRoll) {
+        return originalEvaluate(evaluationOptions);
+      }
+
+      logDebug("Rewrote PF2E critical damage roll.", {
+        formula: roll.formula,
+        rewrittenFormula: rewrittenRoll.formula,
+        options: roll.options
+      });
+
+      return rewrittenRoll;
+    } catch (error) {
+      console.error(`[${MODULE_ID}] Failed to rewrite critical damage roll.`, error);
+      ui.notifications?.warn(game.i18n.localize("PF2E_TRUE_CRITS.ui.error"));
+      return originalEvaluate(evaluationOptions);
+    }
+  }
+
+  private shouldOverrideRoll(roll: any): boolean {
+    return (
+      this.isEnabled() &&
+      !roll?.options?.[MODULE_ID]?.bypass &&
+      Number(roll?.options?.degreeOfSuccess) === 3 &&
+      Array.isArray(roll?.options?.damage?.base)
+    );
+  }
+
+  private async createTrueCritRoll(roll: any, evaluationOptions: Record<string, unknown>): Promise<any | null> {
+    const rollConstructor = roll.constructor;
+    const damage = roll.options.damage;
+    const bypassOptions = this.createBypassOptions(roll.options);
+
+    const doubledComponentsFormula = this.buildDamageFormula(damage, [CRITICAL_INCLUSION.DOUBLE_ON_CRIT]);
+    const bonusComponentsFormula = this.buildDamageFormula(damage, [
+      CRITICAL_INCLUSION.DONT_DOUBLE_ON_CRIT,
+      CRITICAL_INCLUSION.CRITICAL_ONLY
+    ]);
+
+    if (!doubledComponentsFormula) {
       return null;
     }
 
-    this.pendingMessages.add(message.id);
+    const rolledBase = await new rollConstructor(doubledComponentsFormula, {}, bypassOptions).evaluate({
+      ...evaluationOptions,
+      allowInteractive: false
+    });
+    const maximizedBase = await this.createMaximizedRoll(rolledBase, evaluationOptions);
 
-    try {
-      const normalMessage = await attack.damage?.(rollArgs);
-      const normalRoll = normalMessage?.rolls?.[0];
-      if (!normalMessage || !normalRoll) {
-        logDebug("True crit fallback: normal damage message missing, using original critical method.");
-        return attack[ORIGINAL_CRITICAL_KEY]?.(rollArgs);
-      }
-
-      const maxRoll = await this.createMaximizedRoll(normalRoll);
-      const combinedRoll = await this.createCombinedRoll(maxRoll, normalRoll);
-      const updatedFlags = this.buildUpdatedFlags(normalMessage, maxRoll.total, normalRoll.total);
-      const updatedFlavor = this.buildFlavor(normalMessage.flavor, maxRoll.total, normalRoll.total);
-
-      await normalMessage.update({
-        flavor: updatedFlavor,
-        flags: updatedFlags,
-        rolls: [this.serializeRoll(combinedRoll)]
-      });
-
-      logDebug("True crit applied.", {
-        baseTotal: normalRoll.total,
-        maxTotal: maxRoll.total,
-        combinedTotal: combinedRoll.total,
-        messageId: normalMessage.id
-      });
-
-      return normalMessage;
-    } catch (error) {
-      console.error(`[${MODULE_ID}] Failed to apply true crit logic.`, error);
-      ui.notifications?.warn(game.i18n.localize("PF2E_TRUE_CRITS.ui.error"));
-      return attack[ORIGINAL_CRITICAL_KEY]?.(rollArgs);
-    } finally {
-      this.pendingMessages.delete(message.id);
+    const parts = [maximizedBase, rolledBase];
+    if (bonusComponentsFormula) {
+      parts.push(
+        await new rollConstructor(bonusComponentsFormula, {}, bypassOptions).evaluate({
+          ...evaluationOptions,
+          allowInteractive: false
+        })
+      );
     }
-  }
 
-  private async createMaximizedRoll(roll: any): Promise<any> {
-    const clonedRoll = this.cloneRoll(roll);
-    await clonedRoll.evaluate({ async: true, maximize: true });
-    return clonedRoll;
-  }
-
-  private async createCombinedRoll(maxRoll: any, normalRoll: any): Promise<any> {
-    const rollConstructor = normalRoll.constructor;
-    const plusTerm = new foundry.dice.terms.OperatorTerm({ operator: "+" });
-    const combinedTerms = [
-      ...maxRoll.terms.map((term: any) => this.cloneTerm(term)),
-      plusTerm,
-      ...normalRoll.terms.map((term: any) => this.cloneTerm(term))
-    ];
-
-    const combinedRoll =
-      typeof rollConstructor.fromTerms === "function"
-        ? rollConstructor.fromTerms(combinedTerms)
-        : new rollConstructor(normalRoll.formula, normalRoll.data, normalRoll.options);
-
+    const combinedRoll = await this.combineRolls(rollConstructor, parts, roll.options, evaluationOptions);
     combinedRoll.options = {
-      ...(normalRoll.options ?? {}),
+      ...(roll.options ?? {}),
+      critRule: null,
       [MODULE_ID]: {
         trueCrit: true,
-        maxTotal: maxRoll.total,
-        rolledTotal: normalRoll.total
+        bypass: true,
+        mode: "max-plus-roll"
       }
     };
 
-    await combinedRoll.evaluate({ async: true });
+    return combinedRoll;
+  }
+
+  private createBypassOptions(options: Record<string, unknown>): Record<string, unknown> {
+    return {
+      ...(options ?? {}),
+      critRule: null,
+      [MODULE_ID]: {
+        ...(typeof options?.[MODULE_ID] === "object" ? (options[MODULE_ID] as Record<string, unknown>) : {}),
+        bypass: true,
+        trueCrit: true
+      }
+    };
+  }
+
+  private async createMaximizedRoll(roll: any, evaluationOptions: Record<string, unknown>): Promise<any> {
+    const clonedRoll = this.cloneRoll(roll);
+    await clonedRoll.evaluate({
+      ...evaluationOptions,
+      allowInteractive: false,
+      maximize: true
+    });
+    return clonedRoll;
+  }
+
+  private async combineRolls(
+    rollConstructor: any,
+    parts: any[],
+    originalOptions: Record<string, unknown>,
+    evaluationOptions: Record<string, unknown>
+  ): Promise<any> {
+    const combinedTerms = parts.flatMap((part, index) => [
+      ...(index === 0 ? [] : [new foundry.dice.terms.OperatorTerm({ operator: "+" })]),
+      ...part.terms.map((term: any) => this.cloneTerm(term))
+    ]);
+
+    const combinedRoll = rollConstructor.fromTerms(combinedTerms);
+    combinedRoll.options = this.createBypassOptions(originalOptions);
+    await combinedRoll.evaluate({
+      ...evaluationOptions,
+      allowInteractive: false
+    });
     return combinedRoll;
   }
 
@@ -132,11 +181,7 @@ export class TrueCritService {
       return roll.constructor.fromJSON(serialized);
     }
 
-    if (typeof Roll.fromJSON === "function") {
-      return Roll.fromJSON(serialized);
-    }
-
-    return new roll.constructor(roll.formula, roll.data, roll.options);
+    return Roll.fromJSON(serialized);
   }
 
   private cloneTerm(term: any): any {
@@ -156,38 +201,270 @@ export class TrueCritService {
     return typeof roll.toJSON === "function" ? roll.toJSON() : JSON.stringify(roll);
   }
 
-  private buildUpdatedFlags(message: any, maxTotal: number, rolledTotal: number): Record<string, unknown> {
-    const flags = foundry.utils.deepClone(message.flags ?? {});
-    foundry.utils.setProperty(flags, "pf2e.context.outcome", "critical-success");
-    foundry.utils.setProperty(flags, `${MODULE_ID}.trueCrit`, {
-      maxTotal,
-      rolledTotal
-    });
-    return flags;
+  private buildDamageFormula(damage: any, criticalInclusions: CriticalInclusion[]): string | null {
+    const typeMap = this.createTypeMap(damage, criticalInclusions);
+    const instances = [
+      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, false, criticalInclusions),
+      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, true, criticalInclusions)
+    ];
+
+    if (instances.length === 0) {
+      return null;
+    }
+
+    return `{${instances.map((instance) => instance.formula).join(",")}}`;
   }
 
-  private buildFlavor(existingFlavor: string, maxTotal: number, rolledTotal: number): string {
-    const note = game.i18n.format("PF2E_TRUE_CRITS.ui.applied", {
-      max: maxTotal,
-      rolled: rolledTotal
-    });
-    return `${existingFlavor}<div class="pf2e-true-crits-note">${note}</div>`;
+  private createTypeMap(damage: any, criticalInclusions: CriticalInclusion[]): Map<string, PartialTerm[]> {
+    const typeMap = new Map<string, PartialTerm[]>();
+
+    for (const baseEntry of damage.base ?? []) {
+      const list = typeMap.get(baseEntry.damageType) ?? [];
+      typeMap.set(baseEntry.damageType, list);
+
+      if (Array.isArray(baseEntry.terms)) {
+        list.push(
+          ...baseEntry.terms.map((term: any) => ({
+            ...baseEntry,
+            ...term,
+            label: null,
+            critical: CRITICAL_INCLUSION.DOUBLE_ON_CRIT
+          }))
+        );
+      } else if ((baseEntry.diceNumber && baseEntry.dieSize) || baseEntry.modifier) {
+        const diceFaces = Number(String(baseEntry.dieSize ?? "").replace("d", ""));
+        list.push({
+          label: this.createBaseLabel(baseEntry.diceNumber, baseEntry.dieSize, baseEntry.modifier ?? 0),
+          dice:
+            Number.isInteger(diceFaces) && diceFaces > 0 && baseEntry.diceNumber
+              ? { number: baseEntry.diceNumber, faces: diceFaces }
+              : null,
+          modifier: baseEntry.modifier ?? 0,
+          critical: CRITICAL_INCLUSION.DOUBLE_ON_CRIT,
+          damageType: baseEntry.damageType,
+          category: baseEntry.category,
+          materials: baseEntry.materials ?? []
+        });
+      }
+    }
+
+    const persistentLabel = game.i18n.localize("PF2E.ConditionTypePersistent");
+    for (const dice of (damage.dice ?? []).filter((entry: any) => entry.enabled)) {
+      const critical = this.normalizeCriticalInclusion(dice.critical);
+      if (!criticalInclusions.includes(critical)) {
+        continue;
+      }
+
+      const matchingBase = (damage.base ?? []).find((base: any) => base.damageType === dice.damageType) ?? damage.base?.[0];
+      const baseDieSize = Number(String(matchingBase?.dieSize ?? "").replace("d", "")) || matchingBase?.terms?.[0]?.dice?.faces;
+      const faces = Number(String(dice.dieSize ?? "").replace("d", "")) || baseDieSize || null;
+      const damageType = dice.damageType ?? matchingBase?.damageType;
+      if (!damageType || !faces || dice.diceNumber <= 0) {
+        continue;
+      }
+
+      const list = typeMap.get(damageType) ?? [];
+      list.push({
+        label: dice.label === persistentLabel ? null : `${dice.label} +${dice.diceNumber}d${faces}`,
+        dice: { number: dice.diceNumber, faces },
+        modifier: 0,
+        damageType,
+        category: dice.category,
+        critical,
+        materials: []
+      });
+      typeMap.set(damageType, list);
+    }
+
+    const bonusableDamage = [
+      ...(damage.base ?? []),
+      ...(damage.dice ?? []).filter((entry: any) => entry.enabled),
+      ...(damage.modifiers ?? []).filter((entry: any) => entry.enabled && entry.value > 0 && entry.type === "untyped")
+    ];
+
+    for (const modifier of (damage.modifiers ?? []).filter((entry: any) => entry.enabled)) {
+      const critical = this.normalizeCriticalInclusion(modifier.critical);
+      if (!criticalInclusions.includes(critical)) {
+        continue;
+      }
+
+      const matchingDamage =
+        modifier.kind === "modifier"
+          ? bonusableDamage.find((entry: any) => entry.damageType === (modifier.damageType ?? entry.damageType)) ?? damage.base?.[0]
+          : bonusableDamage.find(
+              (entry: any) =>
+                entry.damageType === (modifier.damageType ?? entry.damageType) && entry.category === modifier.category
+            );
+      if (!matchingDamage) {
+        continue;
+      }
+
+      const damageType = modifier.damageType ?? matchingDamage.damageType ?? "untyped";
+      const list = typeMap.get(damageType) ?? [];
+      list.push({
+        label: modifier.label === persistentLabel ? null : `${modifier.label} ${modifier.signedValue}`,
+        dice: null,
+        modifier: modifier.value,
+        damageType,
+        category: modifier.damageCategory,
+        critical,
+        materials: []
+      });
+      typeMap.set(damageType, list);
+    }
+
+    return typeMap;
   }
 
-  private resolveHtmlElement(html: unknown): HTMLElement | null {
-    if (html instanceof HTMLElement) {
-      return html;
+  private buildInstancesFromTypeMap(
+    typeMap: Map<string, PartialTerm[]>,
+    kinds: Set<string> | undefined,
+    persistent: boolean,
+    criticalInclusions: CriticalInclusion[]
+  ): Array<{ formula: string }> {
+    const results: Array<{ formula: string }> = [];
+
+    for (const [damageType, typePartials] of typeMap.entries()) {
+      const partials = typePartials.filter((partial) => (partial.category === "persistent") === persistent);
+      if (partials.length === 0) {
+        continue;
+      }
+
+      const groups = this.groupBy(partials, (partial) => partial.category ?? null);
+      const summedDamage = this.sumExpression(this.createPartialFormulas(groups, criticalInclusions));
+      const enclosed = this.ensureValidFormulaHead(summedDamage) ?? "0";
+      if (enclosed === "0" && persistent) {
+        continue;
+      }
+
+      const kindFlavor = (() => {
+        const resolvedKinds = kinds instanceof Set ? kinds : new Set(["damage"]);
+        if (resolvedKinds.has("damage")) {
+          return resolvedKinds.has("healing") ? ["damage", "healing"] : ["damage"];
+        }
+        return ["healing"];
+      })();
+      const typeFlavor = damageType === "untyped" && !persistent ? [] : [damageType];
+      const persistentFlavor = persistent ? ["persistent"] : [];
+      const materialFlavor = partials.flatMap((partial) => partial.materials ?? []);
+      const flavor = [...kindFlavor, ...typeFlavor, ...persistentFlavor, ...materialFlavor].join(",");
+      results.push({
+        formula: flavor.length > 0 ? `${enclosed}[${flavor}]` : enclosed
+      });
     }
 
-    if (Array.isArray(html) && html[0] instanceof HTMLElement) {
-      return html[0];
+    return results;
+  }
+
+  private createPartialFormulas(
+    partials: Map<string | null, PartialTerm[]>,
+    criticalInclusions: CriticalInclusion[]
+  ): string[] {
+    return [null, "persistent", "precision", "splash"].flatMap((category) => {
+      const requestedPartials = (partials.get(category) ?? []).filter((partial) =>
+        criticalInclusions.includes(this.normalizeCriticalInclusion(partial.critical))
+      );
+      const expression = this.createSimpleFormula(requestedPartials);
+      if (expression === "0") {
+        return [];
+      }
+
+      const term = ["precision", "splash"].includes(category ?? "") && this.hasOperators(expression)
+        ? `(${expression})`
+        : expression;
+      if (!term) {
+        return [];
+      }
+
+      return category && category !== "persistent"
+        ? [term.endsWith("]") ? `(${term})[${category}]` : `${term}[${category}]`]
+        : [term];
+    });
+  }
+
+  private createSimpleFormula(terms: PartialTerm[]): string {
+    const combinedTerms = this.combinePartialTerms(terms);
+    const constant = combinedTerms.find((term) => term.modifier !== 0)?.modifier ?? 0;
+    const diceTerms = combinedTerms
+      .filter((term) => term.dice && term.dice.number > 0)
+      .map((term) => `${term.dice!.number}d${term.dice!.faces}`);
+
+    if (diceTerms.length === 0) {
+      return String(constant);
     }
 
-    if (html && typeof html === "object" && "0" in (html as Record<string, unknown>)) {
-      const candidate = (html as Record<number, unknown>)[0];
-      return candidate instanceof HTMLElement ? candidate : null;
+    return [diceTerms.join(" + "), Math.abs(constant) || null]
+      .filter((part) => part !== null)
+      .join(constant > 0 ? " + " : " - ");
+  }
+
+  private combinePartialTerms(terms: PartialTerm[]): Array<{ dice: { number: number; faces: number } | null; modifier: number }> {
+    const modifier = terms.reduce((total, term) => total + term.modifier, 0);
+    const constantTerm = modifier ? [{ dice: null, modifier }] : [];
+    const groupedDice = this.groupBy(
+      terms.filter((term) => term.dice && term.dice.number > 0),
+      (term) => String(term.dice!.faces)
+    );
+
+    const combinedDice = Array.from(groupedDice.values())
+      .map((group) => ({
+        dice: {
+          faces: group[0].dice!.faces,
+          number: group.reduce((total, term) => total + term.dice!.number, 0)
+        },
+        modifier: 0
+      }))
+      .sort((left, right) => right.dice!.faces - left.dice!.faces);
+
+    return [...combinedDice, ...constantTerm].filter((term) => term.dice || term.modifier !== 0);
+  }
+
+  private createBaseLabel(diceNumber: number, dieSize: string | null, modifier: number): string {
+    const diceSection = diceNumber ? `${diceNumber}${dieSize}` : null;
+    if (!diceSection) {
+      return String(modifier);
     }
 
-    return null;
+    const displayedModifier = modifier ? Math.abs(modifier) : null;
+    const operator = modifier < 0 ? " - " : " + ";
+    return [diceSection, displayedModifier].filter((part) => part !== null).join(operator);
+  }
+
+  private normalizeCriticalInclusion(value: unknown): CriticalInclusion {
+    return value === true ? true : value === false ? false : null;
+  }
+
+  private sumExpression(terms: string[]): string | null {
+    if (terms.length === 0 || terms.every((term) => !term)) {
+      return null;
+    }
+
+    const summed = terms.filter(Boolean).join(" + ").replace(/ \+ -(\d+)/g, " - $1");
+    return summed === "" ? null : summed;
+  }
+
+  private hasOperators(formula: string | null | undefined): boolean {
+    return /[-+*/]/.test(formula ?? "");
+  }
+
+  private ensureValidFormulaHead(formula: string | null): string | null {
+    if (!formula) {
+      return null;
+    }
+
+    const isWrapped = /^\(.*\)$/.test(formula);
+    const isSimple = /^\d+(d\d+)?$/.test(formula);
+    return isWrapped || isSimple ? formula : `(${formula})`;
+  }
+
+  private groupBy<T, TKey extends string | null>(items: T[], getKey: (item: T) => TKey): Map<TKey, T[]> {
+    const groups = new Map<TKey, T[]>();
+    for (const item of items) {
+      const key = getKey(item);
+      const list = groups.get(key) ?? [];
+      list.push(item);
+      groups.set(key, list);
+    }
+    return groups;
   }
 }
