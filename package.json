@@ -4,6 +4,11 @@
   "description": "Foundry VTT module for Pathfinder 2e that replaces doubled critical damage with the Perkins-style true crit calculation.",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Guldred/PF2e-True-Crits.git"
+  },
+  "homepage": "https://github.com/Guldred/PF2e-True-Crits",
   "engines": {
     "node": ">=20.0.0"
   },

@@ -4,8 +4,12 @@ import { resolve } from "node:path";
 const projectRoot = resolve(import.meta.dirname, "..");
 const packageJsonPath = resolve(projectRoot, "package.json");
 const moduleJsonPath = resolve(projectRoot, "module.json");
+const distModuleJsonPath = resolve(projectRoot, "dist", "module.json");
 
 const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
+const repositoryUrl = normalizeRepositoryUrl(packageJson.repository?.url ?? packageJson.homepage ?? "");
+const versionTag = `v${packageJson.version}`;
+const releaseAssetName = `pf2e-true-crits-${versionTag}.zip`;
 
 const moduleManifest = {
   id: "pf2e-true-crits",
@@ -41,10 +45,15 @@ const moduleManifest = {
       path: "lang/en.json"
     }
   ],
-  manifest: "",
-  download: "",
-  url: ""
+  manifest: `${repositoryUrl}/releases/latest/download/module.json`,
+  download: `${repositoryUrl}/releases/download/${versionTag}/${releaseAssetName}`,
+  url: repositoryUrl
 };
 
 await mkdir(resolve(projectRoot, "dist"), { recursive: true });
 await writeFile(moduleJsonPath, `${JSON.stringify(moduleManifest, null, 2)}\n`);
+await writeFile(distModuleJsonPath, `${JSON.stringify(moduleManifest, null, 2)}\n`);
+
+function normalizeRepositoryUrl(url) {
+  return String(url).replace(/\.git$/, "");
+}

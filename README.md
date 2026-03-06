@@ -28,7 +28,18 @@ That guarantees the critical result is always higher than the highest possible n
 Build artifacts are written to `dist/`.
 The generated manifest is `dist/module.json`.
 
-## Next Steps
+## Release Install
+
+After you push a tag like `v0.1.0`, GitHub Actions will build the module and publish:
+
+- `module.json`
+- `pf2e-true-crits-v0.1.0.zip`
+
+Foundry install manifest URL:
+
+`https://github.com/Guldred/PF2e-True-Crits/releases/latest/download/module.json`
+
+## Local Development
 
 1. Install dependencies with `npm install`.
 2. Link `dist/` into your Foundry data `Data/modules/pf2e-true-crits` directory.
