@@ -11,7 +11,10 @@
       }
     },
     "ui": {
-      "notification": "PF2e True Crits is active."
+      "notification": "PF2e True Crits is active.",
+      "buttonLabel": "True Crit",
+      "applied": "True Crit: max damage {max} + rolled damage {rolled}",
+      "error": "PF2e True Crits could not build the critical damage roll. Falling back to the default critical roll."
     }
   }
 }
