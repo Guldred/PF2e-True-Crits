@@ -55,12 +55,7 @@ Install with this manifest URL in Foundry:
 
 ## Configuration
 
-After enabling the module in your world:
-
-1. Open `Game Settings`
-2. Open `Configure Settings`
-3. Find the `PF2e True Crits` module settings
-4. Enable the module setting if needed
+After enabling the module in your world, it automatically overwrites the crit calculation.
 
 The module is intended to function as a global rules override once enabled.
 
@@ -69,23 +64,3 @@ The module is intended to function as a global rules override once enabled.
 Use this module if you want critical hits to feel stronger and more consistent without changing normal damage rolls.
 
 This is especially useful if your group dislikes low-feeling crits caused by poor doubled-damage rolls.
-
-## Release Process
-
-Create and push a tag that matches the package version:
-
-```bash
-git tag v0.1.3
-git push origin v0.1.3
-```
-
-GitHub Actions will build the release and publish:
-
-- `module.json`
-- `pf2e-true-crits-v0.1.3.zip`
-
-## Development
-
-1. Install dependencies with `npm install`.
-2. Run `npm run build`.
-3. Use the contents of `dist/` as the Foundry module payload.
