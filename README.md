@@ -8,11 +8,29 @@ Instead of using PF2e's normal critical damage handling, the module calculates:
 
 `critical damage = max(normal damage) + one additional normal damage roll`
 
-Example with a rapier dealing `1d6 + 4` damage and `deadly d8`:
+Example with a weapon dealing `1d8 + 2` damage:
 
-- Normal hit: `1d6 + 4`
-- Default crit: `2 * (1d6 + 4) + 1d8`
-- True crit: `10 + (1d6 + 4) + 1d8`
+- Normal hit: `1d8 + 2`
+- Default crit: `2 * (1d8 + 2)`
+- True crit: `10 + (1d8 + 2)`
+
+The normal damage part gets maximized here: 1d6 + 4 now is 10 as a baseline. Then a roll for the crit part 1d6 + 4 is rolled normally.
+
+Comparison:
+
+Attack with 1d8 + 2
+
+- **Min hit (rolled 1): 3** _calculated by 1 + 2_
+- **Max hit (rolled 8): 10** _calculated by 8 + 2_
+- **Min Crit (rolled 1): 6** _calculated by 2 * (1 + 2)_
+- **Max Crit (rolled 8): 20** _calculated by 2 * (8 + 2)_
+
+As you can see, the min crit is below the max hit.
+
+With True Crit, it's like this:
+
+- **True Crit Min (rolled 1): 13** _calculated by (8 + 2) + (1 + 2)_
+- **True Crit Max (rolled 8): 20** _calculated by (8 + 2) + (8 + 2)_
 
 This guarantees that a critical hit is always better than the highest possible normal hit.
 
