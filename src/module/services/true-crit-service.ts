@@ -49,8 +49,7 @@ export class TrueCritService {
     };
 
     damageRollClass.prototype[WRAPPED_KEY] = true;
-    console.info(`[${MODULE_ID}] Patched PF2E DamageRoll.evaluate`, damageRollClass);
-    logDebug("Patched DamageRoll.evaluate for global true crit handling.");
+    logDebug("Patched DamageRoll.evaluate for global true crit handling.", damageRollClass);
   }
 
   private async evaluateTrueCrit(
@@ -59,7 +58,7 @@ export class TrueCritService {
     originalEvaluate: (options: Record<string, unknown>) => Promise<unknown>
   ): Promise<unknown> {
     if (Number(roll?.options?.degreeOfSuccess) === 3) {
-      console.info(`[${MODULE_ID}] Critical damage roll detected`, {
+      logDebug("Critical damage roll detected.", {
         formula: roll?.formula,
         options: roll?.options
       });
@@ -77,11 +76,6 @@ export class TrueCritService {
 
       logDebug("Rewrote PF2E critical damage roll.", {
         formula: roll.formula,
-        rewrittenFormula: rewrittenRoll.formula,
-        options: roll.options
-      });
-      console.info(`[${MODULE_ID}] Rewrote critical damage roll`, {
-        originalFormula: roll.formula,
         rewrittenFormula: rewrittenRoll.formula,
         options: roll.options
       });
@@ -110,12 +104,15 @@ export class TrueCritService {
     const bypassOptions = this.createBypassOptions(roll.options);
 
     const doubledComponentsFormula = this.buildDamageFormula(damage, [CRITICAL_INCLUSION.DOUBLE_ON_CRIT]);
+    const maximizedComponentsFormula = this.buildDamageFormula(damage, [CRITICAL_INCLUSION.DOUBLE_ON_CRIT], {
+      maximize: true
+    });
     const bonusComponentsFormula = this.buildDamageFormula(damage, [
       CRITICAL_INCLUSION.DONT_DOUBLE_ON_CRIT,
       CRITICAL_INCLUSION.CRITICAL_ONLY
     ]);
 
-    if (!doubledComponentsFormula) {
+    if (!doubledComponentsFormula || !maximizedComponentsFormula) {
       return null;
     }
 
@@ -123,7 +120,10 @@ export class TrueCritService {
       ...evaluationOptions,
       allowInteractive: false
     });
-    const maximizedBase = await this.createMaximizedRoll(rolledBase, evaluationOptions);
+    const maximizedBase = await new rollConstructor(maximizedComponentsFormula, {}, bypassOptions).evaluate({
+      ...evaluationOptions,
+      allowInteractive: false
+    });
 
     const parts = [maximizedBase, rolledBase];
     if (bonusComponentsFormula) {
@@ -163,38 +163,6 @@ export class TrueCritService {
 
   private getDamageData(roll: any): any {
     return roll?.options?.damage?.damage ?? roll?.options?.damage ?? null;
-  }
-
-  private async createMaximizedRoll(roll: any, evaluationOptions: Record<string, unknown>): Promise<any> {
-    const instances = (roll.instances ?? []).map((instance: any) => this.createMaximizedInstance(instance));
-    if (instances.length === 0) {
-      const clonedRoll = this.cloneRoll(roll);
-      await clonedRoll.evaluate({
-        ...evaluationOptions,
-        allowInteractive: false,
-        maximize: true
-      });
-      return clonedRoll;
-    }
-
-    const poolConstructor = roll.pool?.constructor;
-    if (typeof poolConstructor?.fromRolls !== "function") {
-      const clonedRoll = this.cloneRoll(roll);
-      await clonedRoll.evaluate({
-        ...evaluationOptions,
-        allowInteractive: false,
-        maximize: true
-      });
-      return clonedRoll;
-    }
-
-    const maximizedRoll = roll.constructor.fromTerms([poolConstructor.fromRolls(instances)]);
-    maximizedRoll.options = this.createBypassOptions(roll.options ?? {});
-    await this.evaluateIfNeeded(maximizedRoll, {
-      ...evaluationOptions,
-      allowInteractive: false
-    });
-    return maximizedRoll;
   }
 
   private async combineRolls(
@@ -251,41 +219,6 @@ export class TrueCritService {
     return Roll.fromJSON(json);
   }
 
-  private cloneTerm(term: any): any {
-    if (typeof term.clone === "function") {
-      return term.clone();
-    }
-
-    const serialized = typeof term.toJSON === "function" ? term.toJSON() : null;
-    if (serialized && typeof term.constructor?.fromData === "function") {
-      return term.constructor.fromData(serialized);
-    }
-
-    if (serialized && typeof term.constructor?.fromJSON === "function") {
-      return term.constructor.fromJSON(JSON.stringify(serialized));
-    }
-
-    return term;
-  }
-
-  private createMaximizedInstance(instance: any): any {
-    const data = typeof instance.toJSON === "function" ? instance.toJSON() : null;
-    if (!data || typeof instance.constructor?.fromData !== "function") {
-      return this.cloneRoll(instance);
-    }
-
-    const maximumValue = Number(instance.maximumValue ?? instance.total ?? 0);
-    const numericTerm = {
-      class: "NumericTerm",
-      number: maximumValue
-    };
-
-    return instance.constructor.fromData({
-      ...data,
-      terms: [numericTerm]
-    });
-  }
-
   private async evaluateIfNeeded(roll: any, options: Record<string, unknown>): Promise<any> {
     if (roll?._evaluated) {
       return roll;
@@ -298,11 +231,15 @@ export class TrueCritService {
     return typeof roll.toJSON === "function" ? roll.toJSON() : JSON.stringify(roll);
   }
 
-  private buildDamageFormula(damage: any, criticalInclusions: CriticalInclusion[]): string | null {
+  private buildDamageFormula(
+    damage: any,
+    criticalInclusions: CriticalInclusion[],
+    options: { maximize?: boolean } = {}
+  ): string | null {
     const typeMap = this.createTypeMap(damage, criticalInclusions);
     const instances = [
-      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, false, criticalInclusions),
-      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, true, criticalInclusions)
+      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, false, criticalInclusions, options),
+      ...this.buildInstancesFromTypeMap(typeMap, damage?.kinds, true, criticalInclusions, options)
     ];
 
     if (instances.length === 0) {
@@ -417,7 +354,8 @@ export class TrueCritService {
     typeMap: Map<string, PartialTerm[]>,
     kinds: Set<string> | undefined,
     persistent: boolean,
-    criticalInclusions: CriticalInclusion[]
+    criticalInclusions: CriticalInclusion[],
+    options: { maximize?: boolean } = {}
   ): Array<{ formula: string }> {
     const results: Array<{ formula: string }> = [];
 
@@ -428,7 +366,7 @@ export class TrueCritService {
       }
 
       const groups = this.groupBy(partials, (partial) => partial.category ?? null);
-      const summedDamage = this.sumExpression(this.createPartialFormulas(groups, criticalInclusions));
+      const summedDamage = this.sumExpression(this.createPartialFormulas(groups, criticalInclusions, options));
       const enclosed = this.ensureValidFormulaHead(summedDamage) ?? "0";
       if (enclosed === "0" && persistent) {
         continue;
@@ -455,13 +393,14 @@ export class TrueCritService {
 
   private createPartialFormulas(
     partials: Map<string | null, PartialTerm[]>,
-    criticalInclusions: CriticalInclusion[]
+    criticalInclusions: CriticalInclusion[],
+    options: { maximize?: boolean } = {}
   ): string[] {
     return [null, "persistent", "precision", "splash"].flatMap((category) => {
       const requestedPartials = (partials.get(category) ?? []).filter((partial) =>
         criticalInclusions.includes(this.normalizeCriticalInclusion(partial.critical))
       );
-      const expression = this.createSimpleFormula(requestedPartials);
+      const expression = this.createSimpleFormula(requestedPartials, options);
       if (expression === "0") {
         return [];
       }
@@ -479,8 +418,20 @@ export class TrueCritService {
     });
   }
 
-  private createSimpleFormula(terms: PartialTerm[]): string {
+  private createSimpleFormula(terms: PartialTerm[], options: { maximize?: boolean } = {}): string {
     const combinedTerms = this.combinePartialTerms(terms);
+    if (options.maximize) {
+      const total = combinedTerms.reduce((sum, term) => {
+        if (term.dice) {
+          return sum + term.dice.number * term.dice.faces;
+        }
+
+        return sum + term.modifier;
+      }, 0);
+
+      return String(total);
+    }
+
     const constant = combinedTerms.find((term) => term.modifier !== 0)?.modifier ?? 0;
     const diceTerms = combinedTerms
       .filter((term) => term.dice && term.dice.number > 0)
